@@ -788,24 +788,54 @@ export async function tryAutoSolvePerimeterX(page: any): Promise<boolean> {
       await humanMouseMove(page, box.x + box.width / 2, box.y + box.height / 2);
       await sleep(500 + Math.random() * 500);
 
-      // Press and hold on the CAPTCHA (some PerimeterX require hold-to-verify)
-      console.log("  [Anti-Bot] Pressing and holding on CAPTCHA...");
-      await page.mouse.down();
-      await sleep(3000 + Math.random() * 5000); // hold 3-8 seconds
-      await page.mouse.up();
+      // Progressive press-and-hold attempts (PerimeterX needs 10-15s continuous hold)
+      const holdDurations = [10000, 13000, 16000];
 
-      // Wait for potential redirect
-      await sleep(3000 + Math.random() * 2000);
+      for (let i = 0; i < holdDurations.length; i++) {
+        const holdMs = holdDurations[i] + Math.random() * 2000;
+        console.log(
+          `  [Anti-Bot] Press-and-hold attempt ${i + 1}/${holdDurations.length} (${Math.round(holdMs / 1000)}s)...`,
+        );
 
-      // Check if we passed
-      const stillBlocked = await page.$("#px-captcha").catch(() => null);
-      if (!stillBlocked) {
-        console.log("  [Anti-Bot] ✓ CAPTCHA appears to be solved!");
-        return true;
+        // Re-locate the CAPTCHA element (it may have moved)
+        const currentCaptcha = await page.$("#px-captcha").catch(() => null);
+        if (!currentCaptcha) {
+          console.log("  [Anti-Bot] ✓ CAPTCHA disappeared before hold!");
+          return true;
+        }
+
+        const currentBox = await currentCaptcha.boundingBox().catch(() => null);
+        if (currentBox) {
+          await humanMouseMove(
+            page,
+            currentBox.x + currentBox.width / 2,
+            currentBox.y + currentBox.height / 2,
+          );
+          await sleep(200);
+        }
+
+        await page.mouse.down();
+        await sleep(holdMs);
+        await page.mouse.up();
+
+        // Wait for potential redirect after release
+        await sleep(3000 + Math.random() * 2000);
+
+        // Check if we passed
+        const stillBlocked = await page.$("#px-captcha").catch(() => null);
+        if (!stillBlocked) {
+          console.log("  [Anti-Bot] ✓ CAPTCHA solved after press-and-hold!");
+          return true;
+        }
+
+        console.log("  [Anti-Bot] Still blocked, trying again...");
+        await sleep(1000 + Math.random() * 1000);
       }
 
-      // Try clicking it normally
-      console.log("  [Anti-Bot] Hold didn't work, trying click...");
+      // Last resort: try clicking it normally
+      console.log(
+        "  [Anti-Bot] Hold didn't work after all attempts, trying click...",
+      );
       await humanClick(page, box.x + box.width / 2, box.y + box.height / 2);
       await sleep(3000 + Math.random() * 2000);
 

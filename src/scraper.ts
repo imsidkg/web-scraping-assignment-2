@@ -1,4 +1,6 @@
 import * as fs from "fs";
+import * as path from "path";
+import pLimit from "p-limit";
 import {
   createBrowser,
   createContext,
@@ -11,7 +13,6 @@ import {
   tryAutoSolvePerimeterX,
   humanMouseMove,
 } from "./utils";
-import pLimit from "p-limit";
 
 export interface SkuInput {
   Type: "Amazon" | "Walmart";
@@ -26,22 +27,97 @@ export async function runSingleAmazonExtraction(browser: any, testSku: string) {
   try {
     context = await createContext(browser);
     page = await context.newPage();
+    await applyStealthScripts(page);
 
-    console.log(`Navigating to https://www.amazon.com/dp/${testSku}...`);
-    await page.goto(`https://www.amazon.com/dp/${testSku}`, {
+    console.log(`Navigating to https://www.amazon.com/ via Google Referrer...`);
+    await page.goto(`https://www.amazon.com/`, {
       waitUntil: "domcontentloaded",
       timeout: 30000,
+      referer: "https://www.google.com/",
     });
 
     // Check for a CAPTCHA "Continue" button as requested by user
     const continueButton = await page.$(
-      'button:has-text("Continue"), a:has-text("Continue"), input[type="submit"][value="Continue"]',
+      'button:has-text("continue"), a:has-text("continue"), input[type="submit"][value*="continue" i], [role="button"]:has-text("continue")',
     );
     if (continueButton) {
       console.log("Found a CAPTCHA 'Continue' button. Clicking to bypass...");
-      await continueButton.click();
+      try {
+        await continueButton.click({ timeout: 5000, force: true });
+      } catch (e) {
+        await page
+          .evaluate((el: HTMLElement) => el.click(), continueButton)
+          .catch(() => null);
+      }
       await sleep(2000); // Give it a moment to load the real page
     }
+
+    console.log(`Searching for SKU: ${testSku}...`);
+    const searchBox = await page
+      .waitForSelector(
+        "#twotabsearchtextbox, #nav-bb-search, #nav-search-keywords, input[name='field-keywords'], input[name='k']",
+        {
+          timeout: 10000,
+        },
+      )
+      .catch(() => null);
+
+    if (!searchBox) {
+      const html = await page.content();
+      fs.writeFileSync(`debug-search-${testSku}.html`, html);
+      throw new Error(`Could not find search box on Amazon for SKU ${testSku}`);
+    }
+
+    // Click the search box first to focus it
+    await searchBox.click();
+    await sleep(300);
+
+    // Type with human-like delays so Amazon's JS event handlers fire
+    await page.keyboard.type(testSku, { delay: 80 + Math.random() * 80 });
+    await sleep(500);
+
+    // Submit via keyboard Enter
+    console.log(`Submitting search...`);
+    await Promise.all([
+      page
+        .waitForNavigation({ waitUntil: "domcontentloaded", timeout: 20000 })
+        .catch(() => null),
+      page.keyboard.press("Enter"),
+    ]);
+
+    // Verify the search actually submitted by checking the URL
+    const currentUrl = page.url();
+    console.log(`Current URL after search: ${currentUrl}`);
+
+    console.log(`Waiting for search results...`);
+    // Try multiple selectors for the first product link
+    const firstResult = await page
+      .waitForSelector(
+        '.s-main-slot [data-component-type="s-search-result"] h2 a, .s-result-item h2 a, [data-asin] h2 a, .s-search-results a.a-link-normal[href*="/dp/"]',
+        { timeout: 15000 },
+      )
+      .catch(() => null);
+
+    if (!firstResult) {
+      const html = await page.content();
+      fs.writeFileSync(`debug-${testSku}.html`, html);
+      console.log(`Page title: ${await page.title()}`);
+      throw new Error(`Could not find search results for SKU ${testSku}`);
+    }
+
+    console.log(`Clicking on the first search result...`);
+    await Promise.all([
+      page
+        .waitForNavigation({ waitUntil: "domcontentloaded", timeout: 20000 })
+        .catch(() => null),
+      firstResult
+        .click({ force: true, timeout: 5000 })
+        .catch(() =>
+          page
+            .evaluate((el: HTMLElement) => el.click(), firstResult)
+            .catch(() => null),
+        ),
+    ]);
 
     await sleep(1500 + Math.random() * 2000);
     console.log("Simulating human behavior...");
@@ -102,9 +178,9 @@ export async function runSingleAmazonExtraction(browser: any, testSku: string) {
     console.error(`Error scraping Amazon SKU ${testSku}:`, error);
     return null;
   } finally {
-    console.log("Closing Amazon context to ensure isolation...");
-    if (context) {
-      await context.close().catch(() => null);
+    console.log("Closing Amazon page to ensure isolation...");
+    if (page) {
+      await page.close().catch(() => null);
     }
   }
 }
@@ -235,6 +311,20 @@ export async function runSingleWalmartExtraction(
     await page.waitForLoadState("domcontentloaded");
     await sleep(2000 + Math.random() * 3000);
 
+    // Check for CAPTCHA again on search results page
+    const searchBlockCheck = await isBlocked(page);
+    if (searchBlockCheck.blocked) {
+      console.warn(
+        `  [Walmart] BLOCKED on search results: ${searchBlockCheck.reason}`,
+      );
+      const solved = await tryAutoSolvePerimeterX(page);
+      if (!solved) {
+        console.error(`  [Walmart] Could not bypass search results CAPTCHA`);
+        return null;
+      }
+      await sleep(2000);
+    }
+
     // ===== PHASE 4: Click first result =====
     console.log(`  [Walmart] Looking for first product result...`);
 
@@ -263,6 +353,20 @@ export async function runSingleWalmartExtraction(
 
     await page.waitForLoadState("domcontentloaded");
     await sleep(2000 + Math.random() * 3000);
+
+    // Check for CAPTCHA on product page
+    const productBlockCheck = await isBlocked(page);
+    if (productBlockCheck.blocked) {
+      console.warn(
+        `  [Walmart] BLOCKED on product page: ${productBlockCheck.reason}`,
+      );
+      const solved = await tryAutoSolvePerimeterX(page);
+      if (!solved) {
+        console.error(`  [Walmart] Could not bypass product page CAPTCHA`);
+        return null;
+      }
+      await sleep(2000);
+    }
 
     // ===== PHASE 5: Extract product data =====
     return await extractWalmartProductData(page, testSku);
@@ -437,31 +541,103 @@ export async function processAmazonConcurrent(
   concurrencyLimit = 3,
 ) {
   if (amazonSkus.length === 0) return;
-  console.log(`Processing ${amazonSkus.length} Amazon SKUs concurrently...`);
-  const limit = pLimit(concurrencyLimit);
+  console.log(
+    `\nProcessing ${amazonSkus.length} Amazon SKUs with Worker Pool (Max Concurrency: ${concurrencyLimit})...`,
+  );
 
-  const amazonTasks = amazonSkus.map((skuObj) => {
-    return limit(async () => {
-      let browser = null;
+  const activeWorkerCount = Math.min(amazonSkus.length, concurrencyLimit);
+  const workers = Array.from({ length: activeWorkerCount }).map((_, i) => ({
+    id: i,
+    browser: null as any,
+    port: 9322 + i, // Isolated ports: 9322, 9323, 9324...
+  }));
+
+  try {
+    console.log(
+      `[Amazon] Initializing ${activeWorkerCount} Chrome workers with staggered delays...`,
+    );
+
+    for (let i = 0; i < workers.length; i++) {
+      const worker = workers[i];
+
+      // Kill any leftover Chrome on this worker's port
       try {
-        browser = await createBrowser(false);
-        const productData = await runSingleAmazonExtraction(
-          browser,
-          skuObj.SKU,
+        const { execSync } = await import("child_process");
+        execSync(`kill $(lsof -t -i:${worker.port}) 2>/dev/null || true`, {
+          stdio: "ignore",
+        });
+        await sleep(500);
+      } catch {
+        /* ignore */
+      }
+
+      console.log(
+        `[Amazon] Spawning Worker ${worker.id} on port ${worker.port}...`,
+      );
+      worker.browser = await createBrowser(false, undefined, worker.id + 100);
+
+      // Stagger worker launches
+      if (i < workers.length - 1) {
+        const startupDelay = 5000 + Math.random() * 5000;
+        console.log(
+          `[Amazon] Staggering next worker launch by ${Math.round(startupDelay / 1000)}s...`,
         );
-        if (productData) {
-          await writeToCSV([productData]);
+        await sleep(startupDelay);
+      }
+    }
+
+    // Shared queue for all workers
+    const queue = [...amazonSkus];
+
+    const workerPromises = workers.map(async (worker) => {
+      while (queue.length > 0) {
+        const skuObj = queue.shift();
+        if (!skuObj) break;
+
+        try {
+          const productData = await runSingleAmazonExtraction(
+            worker.browser,
+            skuObj.SKU,
+          );
+          if (productData) {
+            await writeToCSV([productData]);
+          }
+        } catch (error) {
+          console.error(
+            `[Worker ${worker.id}] Error extracting SKU ${skuObj.SKU}:`,
+            error,
+          );
         }
-      } finally {
-        if (browser) {
-          await browser.close().catch(() => null);
+
+        // Small delay between requests on the same worker
+        if (queue.length > 0) {
+          const delay = 3000 + Math.random() * 4000;
+          console.log(
+            `[Worker ${worker.id}] Waiting ${Math.round(delay / 1000)}s before next item...`,
+          );
+          await sleep(delay);
         }
       }
     });
-  });
 
-  await Promise.all(amazonTasks);
-  console.log(`Finished processing all Amazon SKUs.`);
+    await Promise.all(workerPromises);
+  } finally {
+    console.log(`[Amazon] All items processed. Shutting down workers...`);
+    for (const worker of workers) {
+      if (worker.browser) {
+        await worker.browser.close().catch(() => null);
+      }
+      // Force-kill the port
+      try {
+        const { execSync } = await import("child_process");
+        execSync(`kill $(lsof -t -i:${worker.port}) 2>/dev/null || true`, {
+          stdio: "ignore",
+        });
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 }
 
 // ===== HTTP-Based Walmart Extraction =====
@@ -649,21 +825,35 @@ export async function processWalmartConcurrent(
     needsWarmup: true,
   }));
 
+  const queue = [...skus];
+
   try {
     console.log(
-      `[Walmart] Initializing ${activeWorkerCount} dedicated Chrome workers with staggered delays...`,
+      `[Walmart] Initializing ${activeWorkerCount} Chrome workers with staggered delays...`,
     );
 
-    // We launch them sequentially with a large random delay to avoid triggering PerimeterX
-    // on perfectly simultaneous connections from the same IP address.
     for (let i = 0; i < workers.length; i++) {
       const worker = workers[i];
-      console.log(`[Walmart] Spawning Worker ${worker.id}...`);
+
+      // Kill any leftover Chrome on this worker's port
+      try {
+        const { execSync } = await import("child_process");
+        execSync(`kill $(lsof -t -i:${9222 + worker.id}) 2>/dev/null || true`, {
+          stdio: "ignore",
+        });
+        await sleep(500);
+      } catch {
+        /* ignore */
+      }
+
+      console.log(
+        `[Walmart] Spawning Worker ${worker.id} on port ${9222 + worker.id}...`,
+      );
       worker.browser = await createBrowser(false, undefined, worker.id);
 
-      // Delay before spawning the next worker
+      // Stagger worker launches
       if (i < workers.length - 1) {
-        const startupDelay = 15000 + Math.random() * 10000; // 15s to 25s
+        const startupDelay = 5000 + Math.random() * 5000;
         console.log(
           `[Walmart] Staggering next worker launch by ${Math.round(startupDelay / 1000)}s...`,
         );
@@ -671,33 +861,55 @@ export async function processWalmartConcurrent(
       }
     }
 
-    // Maintain a shared queue across all workers
-    const queue = [...skus];
-
     // Distribute work to all workers actively pulling from the queue
     const workerPromises = workers.map(async (worker) => {
       while (queue.length > 0) {
         const skuObj = queue.shift();
         if (!skuObj) break; // queue empty
 
-        try {
-          const productData = await runSingleWalmartExtraction(
-            worker.browser,
-            skuObj.SKU,
-            worker.needsWarmup,
-          );
+        const MAX_RETRIES = 3;
+        let productData = null;
 
-          if (productData) {
-            await writeToCSV([productData]);
+        for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+          try {
+            productData = await runSingleWalmartExtraction(
+              worker.browser,
+              skuObj.SKU,
+              worker.needsWarmup,
+            );
+
+            if (productData) {
+              await writeToCSV([productData]);
+              worker.needsWarmup = false;
+              break; // Success, move to next SKU
+            }
+
+            // productData is null (CAPTCHA blocked) — retry
+            if (attempt < MAX_RETRIES) {
+              const retryDelay = 5000 * attempt + Math.random() * 5000;
+              console.log(
+                `[Worker ${worker.id}] SKU ${skuObj.SKU} returned null (blocked). Retry ${attempt}/${MAX_RETRIES} in ${Math.round(retryDelay / 1000)}s...`,
+              );
+              await sleep(retryDelay);
+            }
+          } catch (error) {
+            console.error(
+              `[Worker ${worker.id}] Attempt ${attempt}/${MAX_RETRIES} error for SKU ${skuObj.SKU}:`,
+              error,
+            );
+            if (attempt < MAX_RETRIES) {
+              const retryDelay = 5000 * attempt + Math.random() * 5000;
+              console.log(
+                `[Worker ${worker.id}] Retrying in ${Math.round(retryDelay / 1000)}s...`,
+              );
+              await sleep(retryDelay);
+            }
           }
+        }
 
-          // Once the worker scrapes its first SKU, its profile is fully populated with cookies/history.
-          // Subsequent extractions by this exact worker no longer need the 30-second browsing warmup.
-          worker.needsWarmup = false;
-        } catch (error) {
-          console.error(
-            `[Worker ${worker.id}] Error extracting SKU ${skuObj.SKU}:`,
-            error,
+        if (!productData) {
+          console.warn(
+            `[Worker ${worker.id}] SKU ${skuObj.SKU} failed after ${MAX_RETRIES} attempts. Skipping.`,
           );
         }
 
@@ -729,10 +941,13 @@ export async function processWalmartConcurrent(
 }
 
 async function main() {
-  const rawData = fs.readFileSync("skus.json", "utf-8");
+  const inputFile = process.argv[2] || "skus.json";
+  const rawData = fs.readFileSync(inputFile, "utf-8");
   const skus: { skus: SkuInput[] } = JSON.parse(rawData);
 
-  console.log(`Starting extraction process for ${skus.skus.length} items...`);
+  console.log(
+    `Starting extraction process for ${skus.skus.length} items from ${inputFile}...`,
+  );
 
   const amazonSkus = skus.skus.filter((s) => s.Type === "Amazon");
   const walmartSkus = skus.skus.filter((s) => s.Type === "Walmart");
