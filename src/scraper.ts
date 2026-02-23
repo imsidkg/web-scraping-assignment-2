@@ -12,6 +12,7 @@ import {
   isBlocked,
   tryAutoSolvePerimeterX,
   humanMouseMove,
+  logError,
 } from "./utils";
 
 export interface SkuInput {
@@ -63,8 +64,7 @@ export async function runSingleAmazonExtraction(browser: any, testSku: string) {
       .catch(() => null);
 
     if (!searchBox) {
-      const html = await page.content();
-      fs.writeFileSync(`debug-search-${testSku}.html`, html);
+      logError(testSku, "Amazon", "Could not find search box on Amazon page");
       throw new Error(`Could not find search box on Amazon for SKU ${testSku}`);
     }
 
@@ -99,9 +99,11 @@ export async function runSingleAmazonExtraction(browser: any, testSku: string) {
       .catch(() => null);
 
     if (!firstResult) {
-      const html = await page.content();
-      fs.writeFileSync(`debug-${testSku}.html`, html);
-      console.log(`Page title: ${await page.title()}`);
+      logError(
+        testSku,
+        "Amazon",
+        `No search results found. Page title: ${await page.title()}`,
+      );
       throw new Error(`Could not find search results for SKU ${testSku}`);
     }
 
@@ -174,7 +176,9 @@ export async function runSingleAmazonExtraction(browser: any, testSku: string) {
 
     console.log(JSON.stringify(productData, null, 2));
     return productData;
-  } catch (error) {
+  } catch (error: any) {
+    const msg = error?.message || String(error);
+    logError(testSku, "Amazon", msg);
     console.error(`Error scraping Amazon SKU ${testSku}:`, error);
     return null;
   } finally {
@@ -259,7 +263,11 @@ export async function runSingleWalmartExtraction(
       console.warn(`  [Walmart] BLOCKED: ${blockCheck.reason}`);
       const solved = await tryAutoSolvePerimeterX(page);
       if (!solved) {
-        console.error(`  [Walmart] Could not bypass CAPTCHA`);
+        logError(
+          testSku,
+          "Walmart",
+          "Could not bypass PerimeterX CAPTCHA on homepage",
+        );
         return null;
       }
       await sleep(1000);
@@ -319,7 +327,11 @@ export async function runSingleWalmartExtraction(
       );
       const solved = await tryAutoSolvePerimeterX(page);
       if (!solved) {
-        console.error(`  [Walmart] Could not bypass search results CAPTCHA`);
+        logError(
+          testSku,
+          "Walmart",
+          "Could not bypass CAPTCHA on search results page",
+        );
         return null;
       }
       await sleep(2000);
@@ -362,7 +374,11 @@ export async function runSingleWalmartExtraction(
       );
       const solved = await tryAutoSolvePerimeterX(page);
       if (!solved) {
-        console.error(`  [Walmart] Could not bypass product page CAPTCHA`);
+        logError(
+          testSku,
+          "Walmart",
+          "Could not bypass CAPTCHA on product page",
+        );
         return null;
       }
       await sleep(2000);
@@ -370,7 +386,9 @@ export async function runSingleWalmartExtraction(
 
     // ===== PHASE 5: Extract product data =====
     return await extractWalmartProductData(page, testSku);
-  } catch (error) {
+  } catch (error: any) {
+    const msg = error?.message || String(error);
+    logError(testSku, "Walmart", msg);
     console.error(`  [Walmart] Error for SKU ${testSku}:`, error);
     return null;
   }
@@ -391,7 +409,7 @@ async function extractFromDirectUrl(page: any, sku: string) {
 
   const blockCheck = await isBlocked(page);
   if (blockCheck.blocked) {
-    console.error(`  [Walmart] BLOCKED on direct URL: ${blockCheck.reason}`);
+    logError(sku, "Walmart", `Blocked on direct URL: ${blockCheck.reason}`);
     return null;
   }
 
@@ -602,7 +620,9 @@ export async function processAmazonConcurrent(
           if (productData) {
             await writeToCSV([productData]);
           }
-        } catch (error) {
+        } catch (error: any) {
+          const msg = error?.message || String(error);
+          logError(skuObj.SKU, "Amazon", `Worker ${worker.id}: ${msg}`);
           console.error(
             `[Worker ${worker.id}] Error extracting SKU ${skuObj.SKU}:`,
             error,
@@ -894,7 +914,14 @@ export async function processWalmartConcurrent(
               );
               await sleep(retryDelay);
             }
-          } catch (error) {
+          } catch (error: any) {
+            const msg = error?.message || String(error);
+            logError(
+              skuObj.SKU,
+              "Walmart",
+              `Worker ${worker.id} attempt ${attempt}: ${msg}`,
+              attempt,
+            );
             console.error(
               `[Worker ${worker.id}] Attempt ${attempt}/${MAX_RETRIES} error for SKU ${skuObj.SKU}:`,
               error,
@@ -910,6 +937,11 @@ export async function processWalmartConcurrent(
         }
 
         if (!productData) {
+          logError(
+            skuObj.SKU,
+            "Walmart",
+            `Failed after ${MAX_RETRIES} attempts. Skipping.`,
+          );
           console.warn(
             `[Worker ${worker.id}] SKU ${skuObj.SKU} failed after ${MAX_RETRIES} attempts. Skipping.`,
           );

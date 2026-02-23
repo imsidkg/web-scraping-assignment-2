@@ -1,61 +1,85 @@
-# Web Scraper
+# Web Scraper — Amazon & Walmart
 
-This is a TypeScript-based web scraper built using Playwright, designed to extract product details from Amazon and Walmart based on a list of supplied SKUs.
+A TypeScript web scraper built with [Patchright](https://github.com/nichochar/patchright) (a Playwright fork) that extracts product details from Amazon and Walmart for a list of SKUs.
+
+## Features
+
+- **Concurrent scraping** via a worker pool (configurable concurrency limit)
+- **Anti-bot bypass**: Clean Chrome subprocess with stealth scripts, Bézier-curve mouse movements, warm-up browsing, and PerimeterX CAPTCHA auto-solver
+- **Retries** with exponential backoff on failures
+- **Error logging** to `errors.log`
+- **CSV output** appended row-by-row via `csv-writer`
 
 ## Requirements
 
 - Node.js (v18+)
 - pnpm
+- Google Chrome or Chromium installed
 
 ## Installation
 
-1. Clone or navigate to the repository directory.
-2. Install dependencies:
-   ```bash
-   pnpm install
-   ```
-3. Install Playwright browsers (if not automatically installed):
-   ```bash
-   pnpm exec playwright install chromium
-   ```
+```bash
+pnpm install
+```
 
 ## Usage
 
-1. **Start Google Chrome in debugging mode.** The scraper connects to an existing, physical browser profile to avoid bot detection. Before running the script, carefully run this command in your terminal:
+1. Ensure your `skus.json` file is present in the root directory:
 
-   ```bash
-   google-chrome --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-debug
-   ```
-
-   _(Note: Keep this terminal process running and wait for the browser window to open)._
-
-2. Ensure your `skus.json` file is present in the root directory with the format:
    ```json
    {
      "skus": [
        { "Type": "Amazon", "SKU": "B0CT4BB651" },
-       { "Type": "Walmart", "SKU": "5326288985" }
+       { "Type": "Walmart", "SKU": "5326288985" },
+       { "Type": "Amazon", "SKU": "B01LR5S6HK" }
      ]
    }
    ```
-3. Run the scraper using `tsx` (TypeScript executor) in a **new terminal tab**:
+
+2. Run the scraper:
+
    ```bash
-   pnpm tsx src/scraper.ts
+   pnpm start
+   ```
+
+   The scraper will automatically launch Chrome instances, navigate to Amazon/Walmart, search for each SKU, and extract product data.
+
+3. Run unit tests:
+   ```bash
+   pnpm test
    ```
 
 ## Outputs
 
-- `product_data.csv`: Contains the successfully scraped data appended row by row.
-- `errors.log`: Contains information about any scraping failures or encountered CAPTCHAs.
+| File               | Description                                                                              |
+| ------------------ | ---------------------------------------------------------------------------------------- |
+| `product_data.csv` | Scraped product data (SKU, Source, Title, Description, Price, Number of Reviews, Rating) |
+| `errors.log`       | Timestamped log of all scraping failures, CAPTCHA blocks, and retry exhaustion           |
 
-## Assumptions made during development
+## Project Structure
 
-- **Local Execution:** It is assumed the script will be run locally by a human who can bypass complex visual CAPTCHAs if they appear in the visible debug browser window.
-- **Data Availability:** On certain products, the price might be hidden off-screen (e.g. "See price in cart" on Amazon), which the scraper assumes means the data is not publicly available without an authenticated session, returning 'N/A' or `null`.
-- **Browser State:** We assume the user is capable of launching a physical Chrome instance with debugging enabled to serve as the host for the Walmart scraping bypass strategy.
+```
+/project-root
+|-- /src
+|   |-- scraper.ts          # Main scraper logic (Amazon + Walmart extractors, worker pools)
+|   |-- utils.ts            # Browser management, stealth, CSV writing, error logging, retry logic
+|   |-- scraper.test.ts     # Unit tests for scraper functions
+|   |-- utils.test.ts       # Unit tests for utility functions
+|-- skus.json               # Input SKU list
+|-- package.json
+|-- tsconfig.json
+|-- README.md
+```
 
-## Limitations of the solution
+## Assumptions
 
-- **Headless Detection / CAPTCHAs:** Both Amazon and Walmart employ strict anti-bot systems. Even with `puppeteer-extra-plugin-stealth`, headless browsers running from datacenters or cloud environments are frequently challenged with CAPTCHAs or blocked entirely. The scraper is built with basic handling to detect and log these blocks, but it does not bypass complex server-side fingerprinting or residential proxy requirements.
-- **Dynamic Selectors:** E-commerce sites frequently perform A/B testing on their DOM structures. The CSS selectors used for prices, titles, and descriptions may break or change depending on the region, session, or random testing variations from the target site. Note: fallback selectors are provided where possible.
-- **Walmart Concurrency Block:** The Walmart scraping strategy relies on hijacking a single, physical browser window to build up a human-like history via Google Search. Because of this, Walmart SKUs currently must be processed sequentially. Only Amazon SKUs are processed concurrently using `p-limit`.
+- **Local execution**: The script is designed to run on a local machine with a graphical Chrome installation. It auto-spawns Chrome subprocesses with remote debugging enabled.
+- **Data availability**: Some products may not publicly display price (e.g., "See price in cart" on Amazon). In such cases, the price field will be `null`.
+- **Network access**: The machine must have unrestricted HTTPS access to `amazon.com` and `walmart.com`.
+
+## Limitations
+
+- **Anti-bot detection**: Both Amazon and Walmart employ strict anti-bot systems. The scraper includes stealth measures (clean Chrome subprocess, human-like mouse movements, warm-up browsing), but may still be blocked on some environments, especially cloud/datacenter IPs.
+- **Dynamic selectors**: E-commerce sites frequently A/B test their DOM structures. Fallback selectors are provided where possible, but selectors may break over time.
+- **CAPTCHA dependence**: The PerimeterX auto-solver uses press-and-hold mouse simulation, which works in many cases but is not guaranteed. Manual intervention may be needed for complex visual CAPTCHAs.
+- **Regional pricing**: Prices are extracted as-is and may reflect the user's detected region (e.g., INR vs USD).

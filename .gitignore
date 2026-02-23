@@ -2,4 +2,7 @@ node_modules/
 node_modules/.pnpm
 coverage/
 .env
-chrome-profile-9222/
+chrome-profile-*
+debug*
+errors.log
+product_data.csv
