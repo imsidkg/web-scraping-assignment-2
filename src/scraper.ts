@@ -872,15 +872,17 @@ export async function processWalmartConcurrent(
 
         for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
           try {
+            const shouldWarmup = worker.needsWarmup;
+            worker.needsWarmup = false; // Warmup only once per worker, on the very first attempt
+
             productData = await runSingleWalmartExtraction(
               worker.browser,
               skuObj.SKU,
-              worker.needsWarmup,
+              shouldWarmup,
             );
 
             if (productData) {
               await writeToCSV([productData]);
-              worker.needsWarmup = false;
               break; // Success, move to next SKU
             }
 
